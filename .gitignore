@@ -1,8 +1,15 @@
 # dependencies
 node_modules/
 
-# local DB
+# local databases, imports, and backups
 db.json
+*.json.old*
+*.json.bak*
+*.sqlite*
+*.old.js
 
 # env files
 .env
+
+# user-uploaded media stays on the API host
+/uploads/
