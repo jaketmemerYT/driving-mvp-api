@@ -94,6 +94,7 @@ function ensureSchema() {
       difficulty TEXT NOT NULL,
       coords TEXT NOT NULL,
       endCoords TEXT,
+      waypoints TEXT,
       route TEXT NOT NULL,
       timestamp INTEGER NOT NULL
     );
@@ -202,6 +203,7 @@ function ensureSchema() {
 
   ensureColumn('users', 'role', "TEXT NOT NULL DEFAULT 'user'");
   ensureColumn('app_settings', 'value', 'TEXT');
+  ensureColumn('trailheads', 'waypoints', 'TEXT');
   ensureColumn('routes', 'driftStatus', "TEXT NOT NULL DEFAULT 'pass'");
   ensureColumn('routes', 'maxDeviationM', 'REAL NOT NULL DEFAULT 0');
   seedDefaults();
@@ -479,6 +481,7 @@ function getTrailheads() {
     ...row,
     coords: parse(row.coords, {}),
     endCoords: parse(row.endCoords, null),
+    waypoints: parse(row.waypoints, []),
     route: parse(row.route, []),
   }));
 }
@@ -490,21 +493,23 @@ function getTrailhead(id) {
     ...row,
     coords: parse(row.coords, {}),
     endCoords: parse(row.endCoords, null),
+    waypoints: parse(row.waypoints, []),
     route: parse(row.route, []),
   };
 }
 
-function createTrailhead({ name, difficulty, coords, endCoords, route }) {
+function createTrailhead({ name, difficulty, coords, endCoords, waypoints, route }) {
   const id = nanoid();
   const timestamp = Date.now();
   db.prepare(
-    'INSERT INTO trailheads (id, name, difficulty, coords, endCoords, route, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO trailheads (id, name, difficulty, coords, endCoords, waypoints, route, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
   ).run(
     id,
     name,
     difficulty,
     serialize(coords),
     serialize(endCoords || null),
+    serialize(waypoints || []),
     serialize(route || []),
     timestamp
   );

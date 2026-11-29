@@ -2,6 +2,8 @@
 
 Express backend for the [Driving MVP Expo app](https://github.com/jaketmemerYT/driving-mvp-app). It provides authentication, profiles, vehicles, groups and invitations, trails, recorded routes, leaderboards, and vehicle-photo uploads.
 
+Trail creation now supports required target endpoints and optional manual waypoints. A trail create request can also seed the first run for that trail (`seedRun`) so newly authored trails are immediately represented in run/leaderboard flows.
+
 ## Local Development
 
 ```sh

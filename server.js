@@ -345,13 +345,19 @@ app.get('/api/trailheads/:tid', (req, res) => {
 });
 
 app.post('/api/trailheads', (req, res) => {
-  const { name, difficulty, coords, endCoords, route, categoryIds, groupIds } = req.body;
+  const { name, difficulty, coords, endCoords, waypoints, route, categoryIds, groupIds, seedRun } = req.body;
   if (!name?.trim()) return res.status(400).json({ error: 'Name required' });
   if (!coords || coords.latitude == null || coords.longitude == null) {
     return res.status(400).json({ error: 'start coords required' });
   }
+  if (!endCoords || endCoords.latitude == null || endCoords.longitude == null) {
+    return res.status(400).json({ error: 'endCoords required' });
+  }
   if (!Array.isArray(route) || !route.length) {
     return res.status(400).json({ error: 'route array required' });
+  }
+  if (waypoints != null && !Array.isArray(waypoints)) {
+    return res.status(400).json({ error: 'waypoints must be an array when provided' });
   }
 
   const trail = db.createTrailhead({
@@ -359,6 +365,11 @@ app.post('/api/trailheads', (req, res) => {
     difficulty: difficulty?.trim() || 'Unknown',
     coords: { latitude: coords.latitude, longitude: coords.longitude },
     endCoords: endCoords ? { latitude: endCoords.latitude, longitude: endCoords.longitude } : null,
+    waypoints: (Array.isArray(waypoints) ? waypoints : []).map((wp) => ({
+      latitude: wp.latitude,
+      longitude: wp.longitude,
+      label: wp.label || null,
+    })),
     route: route.map(pt => ({
       latitude: pt.latitude,
       longitude: pt.longitude,
@@ -377,7 +388,59 @@ app.post('/api/trailheads', (req, res) => {
     if (db.getGroups().some(g => g.id === gid)) db.addTrailGroup(trail.id, gid);
   });
 
-  res.status(201).json(db.getTrailhead(trail.id));
+  let seededRun = null;
+  if (seedRun && typeof seedRun === 'object') {
+    const seedUserId = seedRun.userId;
+    const seedVehicleId = seedRun.vehicleId;
+    const seedGroupId = seedRun.groupId || null;
+    const seedUser = seedUserId ? db.getUser(seedUserId) : null;
+    const seedVehicle = seedVehicleId ? db.getVehicle(seedVehicleId) : null;
+    if (!seedUser || !seedVehicle) {
+      return res.status(400).json({ error: 'seedRun userId and vehicleId must be valid' });
+    }
+    if (seedVehicle.userId !== seedUser.id) {
+      return res.status(400).json({ error: 'seedRun vehicle must belong to seedRun user' });
+    }
+    if (seedGroupId && !db.getGroup(seedGroupId)) {
+      return res.status(400).json({ error: 'seedRun groupId is invalid' });
+    }
+    let seedDistance = 0;
+    let minSpeed = Infinity;
+    let maxSpeed = -Infinity;
+    for (let i = 1; i < trail.route.length; i++) seedDistance += haversine(trail.route[i - 1], trail.route[i]);
+    trail.route.forEach((pt) => {
+      const s = Number(pt.speed) || 0;
+      if (s < minSpeed) minSpeed = s;
+      if (s > maxSpeed) maxSpeed = s;
+    });
+    if (minSpeed === Infinity) minSpeed = 0;
+    if (maxSpeed === -Infinity) maxSpeed = 0;
+    const routeDuration = Math.max(
+      1,
+      Number(seedRun.duration) ||
+        ((trail.route[trail.route.length - 1]?.timestamp || Date.now()) - (trail.route[0]?.timestamp || Date.now())) / 1000 ||
+        1
+    );
+    const avgSpeed = seedDistance > 0 ? seedDistance / routeDuration : 0;
+
+    seededRun = db.createRoute({
+      trailId: trail.id,
+      coords: trail.route,
+      duration: routeDuration,
+      avgSpeed,
+      driftStatus: 'pass',
+      maxDeviationM: 0,
+      vehicleId: seedVehicleId,
+      userId: seedUserId,
+      groupId: seedGroupId,
+      distance: seedDistance,
+      minSpeed,
+      maxSpeed,
+    });
+  }
+
+  const createdTrail = db.getTrailhead(trail.id);
+  res.status(201).json({ ...createdTrail, trail: createdTrail, seededRun });
 });
 
 app.get('/api/trailheads/:tid/categories', (req, res) => {
