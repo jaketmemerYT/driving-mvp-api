@@ -129,6 +129,7 @@ function ensureSchema() {
     CREATE TABLE IF NOT EXISTS routes (
       id TEXT PRIMARY KEY,
       trailId TEXT NOT NULL,
+      name TEXT,
       coords TEXT NOT NULL,
       duration REAL NOT NULL,
       distance REAL NOT NULL,
@@ -204,6 +205,7 @@ function ensureSchema() {
   ensureColumn('users', 'role', "TEXT NOT NULL DEFAULT 'user'");
   ensureColumn('app_settings', 'value', 'TEXT');
   ensureColumn('trailheads', 'waypoints', 'TEXT');
+  ensureColumn('routes', 'name', 'TEXT');
   ensureColumn('routes', 'driftStatus', "TEXT NOT NULL DEFAULT 'pass'");
   ensureColumn('routes', 'maxDeviationM', 'REAL NOT NULL DEFAULT 0');
   seedDefaults();
@@ -385,11 +387,12 @@ function importLegacyJson() {
 
     if (Array.isArray(data.routes)) {
       const stmt = db.prepare(
-        'INSERT OR IGNORE INTO routes (id, trailId, coords, duration, distance, avgSpeed, minSpeed, maxSpeed, vehicleId, userId, groupId, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT OR IGNORE INTO routes (id, trailId, name, coords, duration, distance, avgSpeed, minSpeed, maxSpeed, vehicleId, userId, groupId, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       );
       data.routes.forEach(r => stmt.run(
         r.id || nanoid(),
         r.trailId || null,
+        r.name || null,
         serialize(Array.isArray(r.coords) ? r.coords : []),
         Number(r.duration) || 0,
         Number(r.distance) || 0,
@@ -702,6 +705,7 @@ function getRoute(id) {
 
 function createRoute({
   trailId,
+  name,
   coords,
   duration,
   avgSpeed,
@@ -717,11 +721,12 @@ function createRoute({
   const id = nanoid();
   const timestamp = Date.now();
   db.prepare(
-    `INSERT INTO routes (id, trailId, coords, duration, distance, avgSpeed, minSpeed, maxSpeed, driftStatus, maxDeviationM, vehicleId, userId, groupId, timestamp)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO routes (id, trailId, name, coords, duration, distance, avgSpeed, minSpeed, maxSpeed, driftStatus, maxDeviationM, vehicleId, userId, groupId, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     trailId,
+    name || null,
     serialize(coords),
     duration,
     distance,
@@ -740,7 +745,7 @@ function createRoute({
 
 function getLeaderboard(trailId, limit = 5) {
   return db.prepare(
-    `SELECT * FROM routes WHERE trailId = ? ORDER BY duration ASC LIMIT ?`
+    `SELECT * FROM routes WHERE trailId = ? AND driftStatus = 'pass' ORDER BY duration ASC LIMIT ?`
   ).all(trailId, limit).map(row => ({ ...row, coords: parse(row.coords, []) }));
 }
 

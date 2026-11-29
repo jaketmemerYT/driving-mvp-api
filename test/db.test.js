@@ -38,6 +38,7 @@ const db = require('../db');
   });
   const route = db.createRoute({
     trailId: 't1',
+    name: 'River Bend Loop - Run #1',
     coords: [
       { latitude: 45.41, longitude: -122.82, speed: 2.1 },
       { latitude: 45.42, longitude: -122.83, speed: 2.4 },
@@ -51,6 +52,31 @@ const db = require('../db');
     minSpeed: 2.1,
     maxSpeed: 2.4,
   });
+  assert.strictEqual(route.name, 'River Bend Loop - Run #1', 'Route name should persist');
+
+  db.createRoute({
+    trailId: 't1',
+    name: 'River Bend Loop - Run #2',
+    coords: [
+      { latitude: 45.41, longitude: -122.82, speed: 2.1 },
+      { latitude: 45.415, longitude: -122.825, speed: 2.4 },
+    ],
+    duration: 30,
+    avgSpeed: 3,
+    vehicleId: vehicle.id,
+    userId: normal.id,
+    groupId: 'g_all',
+    distance: 100,
+    minSpeed: 2.1,
+    maxSpeed: 2.4,
+    driftStatus: 'fail',
+    maxDeviationM: 180,
+  });
+  const leaderboard = db.getLeaderboard('t1', 10);
+  assert.ok(
+    leaderboard.every((entry) => entry.driftStatus !== 'fail'),
+    'Leaderboard should exclude failed drift runs'
+  );
 
   const cert = db.upsertRouteCertification(route.id, {
     status: 'pass',

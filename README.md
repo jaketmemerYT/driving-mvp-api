@@ -57,6 +57,8 @@ Status values are constrained to `pass`, `needs_review`, and `fail`. This keeps 
 The API now emits structured per-request logs with request id, status code, duration, and user id when available to improve operational tracing.
 
 Routes also persist trail-drift outcomes (`driftStatus`, `maxDeviationM`) as a separate subsystem from RF waypoint analysis.
+Route create payloads may include an optional `name` (used for client-facing run labels such as `Trail Name - Run #N`).
+Leaderboard responses exclude drift-failed runs (`driftStatus='fail'`) so only successful trail-compliant runs are ranked.
 
 ## Checks
 

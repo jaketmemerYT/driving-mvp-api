@@ -131,6 +131,7 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
       token,
       body: {
         trailId: 't1',
+        name: 'River Bend Loop - Run #1',
         coords: [
           { latitude: 45.411, longitude: -122.824, speed: 2.1, timestamp: Date.now() - 1000 },
           { latitude: 45.412, longitude: -122.825, speed: 2.4, timestamp: Date.now() },
@@ -144,6 +145,28 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
     });
     assert.strictEqual(routeCreate.response.status, 201, 'POST /api/routes should return 201');
     const routeId = routeCreate.data.id;
+    assert.strictEqual(routeCreate.data.name, 'River Bend Loop - Run #1', 'Route name should persist');
+
+    const failedRouteCreate = await requestJson(baseUrl, '/api/routes', {
+      method: 'POST',
+      token,
+      body: {
+        trailId: 't1',
+        name: 'River Bend Loop - Run #2',
+        coords: [
+          { latitude: 45.411, longitude: -122.824, speed: 2.1, timestamp: Date.now() - 2000 },
+          { latitude: 45.412, longitude: -122.825, speed: 2.4, timestamp: Date.now() - 1000 },
+        ],
+        duration: 70,
+        avgSpeed: 2.3,
+        vehicleId,
+        userId,
+        groupId: 'g_all',
+        driftStatus: 'fail',
+        maxDeviationM: 220,
+      },
+    });
+    assert.strictEqual(failedRouteCreate.response.status, 201, 'POST /api/routes should allow failed routes');
 
     const certCreate = await requestJson(baseUrl, `/api/routes/${routeId}/certification`, {
       method: 'POST',
@@ -205,6 +228,13 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
     );
     assert.strictEqual(signalBatch.response.status, 200, 'GET /api/routes/signal-analyses should return 200');
     assert.ok(signalBatch.data?.[routeId], 'Batch signal analyses should include saved analysis');
+
+    const leaderboard = await requestJson(baseUrl, '/api/leaderboard/t1');
+    assert.strictEqual(leaderboard.response.status, 200, 'GET /api/leaderboard/:tid should return 200');
+    assert.ok(
+      Array.isArray(leaderboard.data) && leaderboard.data.every((run) => run.driftStatus !== 'fail'),
+      'Leaderboard should exclude failed runs'
+    );
 
     const tinyPngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO8M2ioAAAAASUVORK5CYII=';

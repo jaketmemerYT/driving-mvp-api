@@ -856,9 +856,12 @@ app.post('/api/routes/:rid/signal-analysis', requireAuth, (req, res) => {
 });
 
 app.post('/api/routes', requireAuth, (req, res) => {
-  const { trailId, coords, duration, avgSpeed, vehicleId, groupId, userId, driftStatus, maxDeviationM } = req.body;
+  const { trailId, name, coords, duration, avgSpeed, vehicleId, groupId, userId, driftStatus, maxDeviationM } = req.body;
   if (!trailId || !Array.isArray(coords) || !coords.length || duration == null || !vehicleId || !userId) {
     return res.status(400).json({ error: 'trailId, coords (non-empty), duration, vehicleId & userId required' });
+  }
+  if (name != null && typeof name !== 'string') {
+    return res.status(400).json({ error: 'name must be a string when provided' });
   }
   if (req.user.id !== userId) return res.status(403).json({ error: 'Cannot create route for another user' });
   if (!db.getTrailhead(trailId)) return res.status(404).json({ error: 'Unknown trailId' });
@@ -888,6 +891,7 @@ app.post('/api/routes', requireAuth, (req, res) => {
 
   const run = db.createRoute({
     trailId,
+    name: name?.trim() || null,
     coords,
     duration,
     avgSpeed: avgSpeed || 0,
