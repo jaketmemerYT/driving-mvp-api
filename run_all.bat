@@ -164,9 +164,19 @@ goto WAIT_HTTP_LOOP
 set /a WAIT_TRIES=%WAIT_SECONDS%/2
 set /a TRY=0
 set "API_TUNNEL_URL="
+set "TUNNEL_TMP=%TEMP%\driving_mvp_api_tunnel_url.txt"
+if exist "%TUNNEL_TMP%" del /q "%TUNNEL_TMP%" >nul 2>&1
 :WAIT_TUNNEL_LOOP
 set /a TRY+=1
-for /f "delims=" %%U in ('powershell -NoProfile -Command "$t = Invoke-RestMethod ''%NGROK_API%'' -ErrorAction Stop; $u = ($t.tunnels | Where-Object { $_.proto -eq ''https'' } | Select-Object -First 1).public_url; if($u){ $u }" 2^>nul') do set "API_TUNNEL_URL=%%U"
+set "API_TUNNEL_URL="
+powershell -NoProfile -Command ^
+  "$t = Invoke-RestMethod '%NGROK_API%' -ErrorAction Stop;" ^
+  "$u = ($t.tunnels | Where-Object { $_.proto -eq 'https' } | Select-Object -First 1).public_url;" ^
+  "if($u){ Set-Content -LiteralPath '%TUNNEL_TMP%' -Value $u -Encoding ascii }" >nul 2>&1
+if exist "%TUNNEL_TMP%" (
+  set /p API_TUNNEL_URL=<"%TUNNEL_TMP%"
+  del /q "%TUNNEL_TMP%" >nul 2>&1
+)
 if defined API_TUNNEL_URL exit /b 0
 if %TRY% GEQ %WAIT_TRIES% exit /b 1
 timeout /t 2 >nul
