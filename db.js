@@ -134,6 +134,8 @@ function ensureSchema() {
       avgSpeed REAL NOT NULL,
       minSpeed REAL NOT NULL,
       maxSpeed REAL NOT NULL,
+      driftStatus TEXT NOT NULL DEFAULT 'pass',
+      maxDeviationM REAL NOT NULL DEFAULT 0,
       vehicleId TEXT NOT NULL,
       userId TEXT NOT NULL,
       groupId TEXT,
@@ -168,6 +170,17 @@ function ensureSchema() {
       FOREIGN KEY(routeId) REFERENCES routes(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS routeSignalAnalyses (
+      id TEXT PRIMARY KEY,
+      routeId TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL,
+      waypointSummary TEXT NOT NULL,
+      observations TEXT NOT NULL,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL,
+      FOREIGN KEY(routeId) REFERENCES routes(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -189,6 +202,8 @@ function ensureSchema() {
 
   ensureColumn('users', 'role', "TEXT NOT NULL DEFAULT 'user'");
   ensureColumn('app_settings', 'value', 'TEXT');
+  ensureColumn('routes', 'driftStatus', "TEXT NOT NULL DEFAULT 'pass'");
+  ensureColumn('routes', 'maxDeviationM', 'REAL NOT NULL DEFAULT 0');
   seedDefaults();
 }
 
@@ -680,12 +695,25 @@ function getRoute(id) {
   return row ? { ...row, coords: parse(row.coords, []) } : null;
 }
 
-function createRoute({ trailId, coords, duration, avgSpeed, vehicleId, groupId, userId, distance, minSpeed, maxSpeed }) {
+function createRoute({
+  trailId,
+  coords,
+  duration,
+  avgSpeed,
+  vehicleId,
+  groupId,
+  userId,
+  distance,
+  minSpeed,
+  maxSpeed,
+  driftStatus,
+  maxDeviationM,
+}) {
   const id = nanoid();
   const timestamp = Date.now();
   db.prepare(
-    `INSERT INTO routes (id, trailId, coords, duration, distance, avgSpeed, minSpeed, maxSpeed, vehicleId, userId, groupId, timestamp)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO routes (id, trailId, coords, duration, distance, avgSpeed, minSpeed, maxSpeed, driftStatus, maxDeviationM, vehicleId, userId, groupId, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     trailId,
@@ -695,6 +723,8 @@ function createRoute({ trailId, coords, duration, avgSpeed, vehicleId, groupId, 
     avgSpeed,
     minSpeed,
     maxSpeed,
+    driftStatus || 'pass',
+    Number.isFinite(Number(maxDeviationM)) ? Number(maxDeviationM) : 0,
     vehicleId,
     userId,
     groupId || null,
@@ -817,6 +847,55 @@ function upsertRouteCertification(routeId, payload) {
   return getRouteCertification(routeId);
 }
 
+function getRouteSignalAnalysis(routeId) {
+  const row = db.prepare('SELECT * FROM routeSignalAnalyses WHERE routeId = ?').get(routeId);
+  if (!row) return null;
+  return {
+    ...row,
+    waypointSummary: parse(row.waypointSummary, {}),
+    observations: parse(row.observations, []),
+  };
+}
+
+function getRouteSignalAnalyses(routeIds = []) {
+  if (!Array.isArray(routeIds) || routeIds.length === 0) return {};
+  const placeholders = routeIds.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT * FROM routeSignalAnalyses WHERE routeId IN (${placeholders})`).all(...routeIds);
+  const out = {};
+  rows.forEach((row) => {
+    out[row.routeId] = {
+      ...row,
+      waypointSummary: parse(row.waypointSummary, {}),
+      observations: parse(row.observations, []),
+    };
+  });
+  return out;
+}
+
+function upsertRouteSignalAnalysis(routeId, payload) {
+  const now = Date.now();
+  const existing = db.prepare('SELECT id FROM routeSignalAnalyses WHERE routeId = ?').get(routeId);
+  const status = payload.status || 'needs_review';
+  const waypointSummary = serialize(payload.waypointSummary || {});
+  const observations = serialize(Array.isArray(payload.observations) ? payload.observations : []);
+
+  if (existing) {
+    db.prepare(
+      `UPDATE routeSignalAnalyses
+       SET status = ?, waypointSummary = ?, observations = ?, updatedAt = ?
+       WHERE routeId = ?`
+    ).run(status, waypointSummary, observations, now, routeId);
+  } else {
+    db.prepare(
+      `INSERT INTO routeSignalAnalyses (
+        id, routeId, status, waypointSummary, observations, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(nanoid(), routeId, status, waypointSummary, observations, now, now);
+  }
+
+  return getRouteSignalAnalysis(routeId);
+}
+
 ensureSchema();
 importLegacyJson();
 
@@ -865,6 +944,9 @@ module.exports = {
   getRouteCertification,
   getRouteCertifications,
   upsertRouteCertification,
+  getRouteSignalAnalysis,
+  getRouteSignalAnalyses,
+  upsertRouteSignalAnalysis,
   getSetting,
   setSetting,
 };

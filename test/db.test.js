@@ -73,6 +73,26 @@ const db = require('../db');
   assert.ok(byRouteIds[route.id], 'Batch certification lookup should include saved route');
   assert.strictEqual(byRouteIds[route.id].badge, 'RF Certified', 'Batch lookup should include badge');
 
+  const signal = db.upsertRouteSignalAnalysis(route.id, {
+    status: 'pass',
+    waypointSummary: {
+      totalWaypoints: 4,
+      reachedWaypoints: 4,
+      missedWaypoints: 0,
+      coverageRate: 1,
+    },
+    observations: [
+      { index: 0, latitude: 45.41, longitude: -122.82, gpsAccuracyM: 6, signalScore: 0.8 },
+      { index: 1, latitude: 45.42, longitude: -122.83, gpsAccuracyM: 8, signalScore: 0.7 },
+    ],
+  });
+  assert.strictEqual(signal.status, 'pass', 'Signal analysis status should persist');
+  assert.strictEqual(signal.observations.length, 2, 'Signal observations should persist');
+
+  const signalBatch = db.getRouteSignalAnalyses([route.id]);
+  assert.ok(signalBatch[route.id], 'Batch signal lookup should include saved route');
+  assert.strictEqual(signalBatch[route.id].waypointSummary.totalWaypoints, 4, 'Signal summary should persist');
+
   console.log('All tests passed.');
   process.exit(0);
 })().catch((error) => {

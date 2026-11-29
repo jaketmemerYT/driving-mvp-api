@@ -176,6 +176,36 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
     assert.strictEqual(certBatch.response.status, 200, 'GET /api/routes/certifications should return 200');
     assert.ok(certBatch.data?.[routeId], 'Batch route certifications should include saved certification');
 
+    const signalCreate = await requestJson(baseUrl, `/api/routes/${routeId}/signal-analysis`, {
+      method: 'POST',
+      token,
+      body: {
+        status: 'pass',
+        waypointSummary: {
+          totalWaypoints: 3,
+          reachedWaypoints: 3,
+          missedWaypoints: 0,
+          coverageRate: 1,
+        },
+        observations: [
+          { index: 0, latitude: 45.411, longitude: -122.824, gpsAccuracyM: 6, signalScore: 0.81 },
+          { index: 1, latitude: 45.412, longitude: -122.825, gpsAccuracyM: 8, signalScore: 0.73 },
+        ],
+      },
+    });
+    assert.strictEqual(signalCreate.response.status, 201, 'POST /api/routes/:id/signal-analysis should return 201');
+
+    const signalGet = await requestJson(baseUrl, `/api/routes/${routeId}/signal-analysis`);
+    assert.strictEqual(signalGet.response.status, 200, 'GET /api/routes/:id/signal-analysis should return 200');
+    assert.strictEqual(signalGet.data.status, 'pass', 'Signal analysis status should persist');
+
+    const signalBatch = await requestJson(
+      baseUrl,
+      `/api/routes/signal-analyses?routeIds=${encodeURIComponent(routeId)}`
+    );
+    assert.strictEqual(signalBatch.response.status, 200, 'GET /api/routes/signal-analyses should return 200');
+    assert.ok(signalBatch.data?.[routeId], 'Batch signal analyses should include saved analysis');
+
     const tinyPngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO8M2ioAAAAASUVORK5CYII=';
     const uploadedBase64Photo = await requestJson(baseUrl, `/api/vehicles/${vehicleId}/photo-base64`, {

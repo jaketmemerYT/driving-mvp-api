@@ -31,6 +31,7 @@ const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .filter(Boolean);
 const SMS_NOTIFY_SETTING_KEY = 'smsNotifyNumbers';
 const CERTIFICATION_STATUSES = new Set(['pass', 'needs_review', 'fail']);
+const SIGNAL_ANALYSIS_STATUSES = new Set(['pass', 'needs_review', 'fail']);
 
 app.use((req, res, next) => {
   const requestId = req.headers['x-request-id'] || `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -736,8 +737,63 @@ app.post('/api/routes/:rid/certification', requireAuth, (req, res) => {
   res.status(201).json(cert);
 });
 
+app.get('/api/routes/signal-analyses', (req, res) => {
+  const routeIds = String(req.query.routeIds || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (routeIds.length === 0) return res.json({});
+  res.json(db.getRouteSignalAnalyses(routeIds));
+});
+
+app.get('/api/routes/:rid/signal-analysis', (req, res) => {
+  const analysis = db.getRouteSignalAnalysis(req.params.rid);
+  if (!analysis) return res.status(404).json({ error: 'Signal analysis not found for route' });
+  res.json(analysis);
+});
+
+app.post('/api/routes/:rid/signal-analysis', requireAuth, (req, res) => {
+  const route = db.getRoute(req.params.rid);
+  if (!route) return res.status(404).json({ error: 'Route not found' });
+  if (req.user.id !== route.userId && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Cannot write signal analysis for a route you do not own' });
+  }
+
+  const { status, waypointSummary, observations } = req.body || {};
+  if (!SIGNAL_ANALYSIS_STATUSES.has(status)) {
+    return res.status(400).json({ error: 'status must be one of pass, needs_review, fail' });
+  }
+  if (!waypointSummary || typeof waypointSummary !== 'object') {
+    return res.status(400).json({ error: 'waypointSummary object is required' });
+  }
+  if (!Array.isArray(observations)) {
+    return res.status(400).json({ error: 'observations array is required' });
+  }
+  if (observations.length > 2500) {
+    return res.status(400).json({ error: 'observations exceeds max length (2500)' });
+  }
+
+  const analysis = db.upsertRouteSignalAnalysis(req.params.rid, {
+    status,
+    waypointSummary,
+    observations,
+  });
+  console.info(
+    '[route-signal-analysis]',
+    JSON.stringify({
+      requestId: req.requestId,
+      routeId: req.params.rid,
+      userId: req.user.id,
+      status: analysis.status,
+      observationCount: analysis.observations.length,
+      waypointCoverageRate: analysis.waypointSummary?.coverageRate ?? null,
+    })
+  );
+  res.status(201).json(analysis);
+});
+
 app.post('/api/routes', requireAuth, (req, res) => {
-  const { trailId, coords, duration, avgSpeed, vehicleId, groupId, userId } = req.body;
+  const { trailId, coords, duration, avgSpeed, vehicleId, groupId, userId, driftStatus, maxDeviationM } = req.body;
   if (!trailId || !Array.isArray(coords) || !coords.length || duration == null || !vehicleId || !userId) {
     return res.status(400).json({ error: 'trailId, coords (non-empty), duration, vehicleId & userId required' });
   }
@@ -748,6 +804,12 @@ app.post('/api/routes', requireAuth, (req, res) => {
   if (vehicle.userId !== userId) return res.status(403).json({ error: 'Vehicle does not belong to user' });
   if (!db.getUser(userId)) return res.status(404).json({ error: 'Unknown userId' });
   if (groupId && !db.getGroup(groupId)) return res.status(404).json({ error: 'Unknown groupId' });
+  if (driftStatus != null && !['pass', 'fail'].includes(driftStatus)) {
+    return res.status(400).json({ error: 'driftStatus must be pass or fail when provided' });
+  }
+  if (maxDeviationM != null && !Number.isFinite(Number(maxDeviationM))) {
+    return res.status(400).json({ error: 'maxDeviationM must be a finite number when provided' });
+  }
 
   let distance = 0;
   let minSpeed = Infinity;
@@ -766,6 +828,8 @@ app.post('/api/routes', requireAuth, (req, res) => {
     coords,
     duration,
     avgSpeed: avgSpeed || 0,
+    driftStatus: driftStatus || 'pass',
+    maxDeviationM: maxDeviationM == null ? 0 : Number(maxDeviationM),
     vehicleId,
     userId,
     groupId: groupId || null,
