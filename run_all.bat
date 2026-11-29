@@ -107,7 +107,7 @@ if errorlevel 1 (
 REM --- Start Expo ---
 echo Starting Expo in tunnel mode...
 start "Driving-MVP App" /D "%APP_ROOT%" cmd /k ^
-  "echo Launching Expo ^(tunnel mode, ngrok provider^)... && npx expo start --host tunnel --tunnel ngrok --clear"
+  "echo Launching Expo ^(tunnel mode, ngrok provider^)... && npx expo start --tunnel ngrok --clear"
 
 echo.
 echo Launcher complete.
