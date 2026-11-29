@@ -17,6 +17,16 @@ npm start
 
 The default port is `3000`; set `PORT` to override. `GET /api/health` is the readiness endpoint. The app can use the Windows `run_all.bat` workflow to start the API and development tunnels together. The launcher explicitly uses `expo start --tunnel ngrok` for the Expo bundle; SDK 58's default Expo tunnel requires an Expo login.
 
+`run_all.bat` now performs preflight checks (Node/npm/npx/curl/ngrok availability, ngrok minimum version, path validation), waits for API and tunnel readiness, writes `EXPO_PUBLIC_API_BASE` into the app's ignored `.env.local`, and then starts Expo in tunnel mode.  
+To run preflight checks without launching services:
+
+```bat
+set PRECHECK_ONLY=1
+run_all.bat
+```
+
+When scanning on devices, always close Expo Go and scan the latest QR code. Opening stale "Recent" sessions can reconnect to an old LAN URL and cause font/asset download failures.
+
 ## Persistence
 
 - `DB_FILE` optionally selects the SQLite database path; the default is `data.sqlite`.
