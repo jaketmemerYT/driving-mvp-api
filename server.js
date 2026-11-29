@@ -30,6 +30,29 @@ const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .map((email) => email.trim().toLowerCase())
   .filter(Boolean);
 const SMS_NOTIFY_SETTING_KEY = 'smsNotifyNumbers';
+const CERTIFICATION_STATUSES = new Set(['pass', 'needs_review', 'fail']);
+
+app.use((req, res, next) => {
+  const requestId = req.headers['x-request-id'] || `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const startedAt = process.hrtime.bigint();
+  req.requestId = requestId;
+  res.setHeader('x-request-id', requestId);
+  res.on('finish', () => {
+    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    const logPayload = {
+      ts: new Date().toISOString(),
+      requestId,
+      method: req.method,
+      path: req.originalUrl || req.url,
+      status: res.statusCode,
+      durationMs: Number(durationMs.toFixed(2)),
+      userId: req.user?.id || null,
+      ip: req.ip || null,
+    };
+    console.info('[request]', JSON.stringify(logPayload));
+  });
+  next();
+});
 
 function toPosix(p) {
   return String(p || '').replace(/\\/g, '/');
@@ -629,6 +652,88 @@ app.delete('/api/vehicles/:vid/photo', requireAuth, (req, res) => {
 
 app.get('/api/routes', (req, res) => {
   res.json(db.getRoutes({ userId: req.query.userId, trailId: req.query.trailId }));
+});
+
+app.get('/api/routes/certifications', (req, res) => {
+  const routeIds = String(req.query.routeIds || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (routeIds.length === 0) return res.json({});
+  res.json(db.getRouteCertifications(routeIds));
+});
+
+app.get('/api/routes/:rid/certification', (req, res) => {
+  const cert = db.getRouteCertification(req.params.rid);
+  if (!cert) return res.status(404).json({ error: 'Certification not found for route' });
+  res.json(cert);
+});
+
+app.post('/api/routes/:rid/certification', requireAuth, (req, res) => {
+  const route = db.getRoute(req.params.rid);
+  if (!route) return res.status(404).json({ error: 'Route not found' });
+  if (req.user.id !== route.userId && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Cannot certify a route you do not own' });
+  }
+  const {
+    status,
+    badge,
+    detector,
+    criteriaVersion,
+    detectionRate,
+    falseAlarmRate,
+    missRate,
+    firstDetectionLatencyS,
+    availableFrames,
+    unavailableFrames,
+    reportPath,
+    resultsPath,
+    notes,
+    assumptions,
+    metadata,
+    generatedAt,
+  } = req.body || {};
+
+  if (!CERTIFICATION_STATUSES.has(status)) {
+    return res.status(400).json({ error: 'status must be one of pass, needs_review, fail' });
+  }
+  if (badge != null && typeof badge !== 'string') {
+    return res.status(400).json({ error: 'badge must be a string when provided' });
+  }
+  if (assumptions != null && !Array.isArray(assumptions)) {
+    return res.status(400).json({ error: 'assumptions must be an array when provided' });
+  }
+
+  const cert = db.upsertRouteCertification(req.params.rid, {
+    status,
+    badge,
+    detector,
+    criteriaVersion,
+    detectionRate,
+    falseAlarmRate,
+    missRate,
+    firstDetectionLatencyS,
+    availableFrames,
+    unavailableFrames,
+    reportPath,
+    resultsPath,
+    notes,
+    assumptions,
+    metadata,
+    generatedAt,
+  });
+  console.info(
+    '[route-certification]',
+    JSON.stringify({
+      requestId: req.requestId,
+      routeId: req.params.rid,
+      userId: req.user.id,
+      status: cert.status,
+      badge: cert.badge,
+      detector: cert.detector,
+    })
+  );
+  res.status(201).json(cert);
 });
 
 app.post('/api/routes', requireAuth, (req, res) => {

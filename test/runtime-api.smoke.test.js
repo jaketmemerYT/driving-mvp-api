@@ -126,6 +126,55 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
     assert.ok(createdVehicle.data?.id, 'POST /api/vehicles should return created vehicle');
 
     const vehicleId = createdVehicle.data.id;
+    const routeCreate = await requestJson(baseUrl, '/api/routes', {
+      method: 'POST',
+      token,
+      body: {
+        trailId: 't1',
+        coords: [
+          { latitude: 45.411, longitude: -122.824, speed: 2.1, timestamp: Date.now() - 1000 },
+          { latitude: 45.412, longitude: -122.825, speed: 2.4, timestamp: Date.now() },
+        ],
+        duration: 80,
+        avgSpeed: 2.25,
+        vehicleId,
+        userId,
+        groupId: 'g_all',
+      },
+    });
+    assert.strictEqual(routeCreate.response.status, 201, 'POST /api/routes should return 201');
+    const routeId = routeCreate.data.id;
+
+    const certCreate = await requestJson(baseUrl, `/api/routes/${routeId}/certification`, {
+      method: 'POST',
+      token,
+      body: {
+        status: 'pass',
+        badge: 'RF Certified',
+        detector: 'tone-smooth',
+        criteriaVersion: 'trailsignal.cert.v1',
+        detectionRate: 0.95,
+        falseAlarmRate: 0.05,
+        missRate: 0.05,
+        firstDetectionLatencyS: 1.2,
+        availableFrames: 30,
+        unavailableFrames: 1,
+        assumptions: ['synthetic scenario'],
+        metadata: { source: 'runtime-test' },
+      },
+    });
+    assert.strictEqual(certCreate.response.status, 201, 'POST /api/routes/:id/certification should return 201');
+
+    const certGet = await requestJson(baseUrl, `/api/routes/${routeId}/certification`);
+    assert.strictEqual(certGet.response.status, 200, 'GET /api/routes/:id/certification should return 200');
+    assert.strictEqual(certGet.data.status, 'pass', 'Route certification status should persist');
+
+    const certBatch = await requestJson(
+      baseUrl,
+      `/api/routes/certifications?routeIds=${encodeURIComponent(routeId)}`
+    );
+    assert.strictEqual(certBatch.response.status, 200, 'GET /api/routes/certifications should return 200');
+    assert.ok(certBatch.data?.[routeId], 'Batch route certifications should include saved certification');
 
     const tinyPngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO8M2ioAAAAASUVORK5CYII=';

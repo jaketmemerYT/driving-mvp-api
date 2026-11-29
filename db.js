@@ -144,6 +144,30 @@ function ensureSchema() {
       FOREIGN KEY(groupId) REFERENCES groups(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS routeCertifications (
+      id TEXT PRIMARY KEY,
+      routeId TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL,
+      badge TEXT,
+      detector TEXT,
+      criteriaVersion TEXT,
+      detectionRate REAL,
+      falseAlarmRate REAL,
+      missRate REAL,
+      firstDetectionLatencyS REAL,
+      availableFrames INTEGER,
+      unavailableFrames INTEGER,
+      reportPath TEXT,
+      resultsPath TEXT,
+      notes TEXT,
+      assumptions TEXT,
+      metadata TEXT,
+      generatedAt TEXT,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL,
+      FOREIGN KEY(routeId) REFERENCES routes(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -685,6 +709,114 @@ function getLeaderboard(trailId, limit = 5) {
   ).all(trailId, limit).map(row => ({ ...row, coords: parse(row.coords, []) }));
 }
 
+function getRouteCertification(routeId) {
+  const row = db.prepare('SELECT * FROM routeCertifications WHERE routeId = ?').get(routeId);
+  if (!row) return null;
+  return {
+    ...row,
+    assumptions: parse(row.assumptions, []),
+    metadata: parse(row.metadata, {}),
+  };
+}
+
+function getRouteCertifications(routeIds = []) {
+  if (!Array.isArray(routeIds) || routeIds.length === 0) return {};
+  const placeholders = routeIds.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT * FROM routeCertifications WHERE routeId IN (${placeholders})`).all(...routeIds);
+  const out = {};
+  rows.forEach((row) => {
+    out[row.routeId] = {
+      ...row,
+      assumptions: parse(row.assumptions, []),
+      metadata: parse(row.metadata, {}),
+    };
+  });
+  return out;
+}
+
+function upsertRouteCertification(routeId, payload) {
+  const now = Date.now();
+  const existing = db.prepare('SELECT id FROM routeCertifications WHERE routeId = ?').get(routeId);
+  const fields = {
+    status: payload.status,
+    badge: payload.badge || null,
+    detector: payload.detector || null,
+    criteriaVersion: payload.criteriaVersion || null,
+    detectionRate: payload.detectionRate == null ? null : Number(payload.detectionRate),
+    falseAlarmRate: payload.falseAlarmRate == null ? null : Number(payload.falseAlarmRate),
+    missRate: payload.missRate == null ? null : Number(payload.missRate),
+    firstDetectionLatencyS: payload.firstDetectionLatencyS == null ? null : Number(payload.firstDetectionLatencyS),
+    availableFrames: payload.availableFrames == null ? null : Number(payload.availableFrames),
+    unavailableFrames: payload.unavailableFrames == null ? null : Number(payload.unavailableFrames),
+    reportPath: payload.reportPath || null,
+    resultsPath: payload.resultsPath || null,
+    notes: payload.notes || null,
+    assumptions: serialize(Array.isArray(payload.assumptions) ? payload.assumptions : []),
+    metadata: serialize(payload.metadata || {}),
+    generatedAt: payload.generatedAt || null,
+  };
+
+  if (existing) {
+    db.prepare(
+      `UPDATE routeCertifications
+       SET status = ?, badge = ?, detector = ?, criteriaVersion = ?, detectionRate = ?, falseAlarmRate = ?, missRate = ?,
+           firstDetectionLatencyS = ?, availableFrames = ?, unavailableFrames = ?, reportPath = ?, resultsPath = ?,
+           notes = ?, assumptions = ?, metadata = ?, generatedAt = ?, updatedAt = ?
+       WHERE routeId = ?`
+    ).run(
+      fields.status,
+      fields.badge,
+      fields.detector,
+      fields.criteriaVersion,
+      fields.detectionRate,
+      fields.falseAlarmRate,
+      fields.missRate,
+      fields.firstDetectionLatencyS,
+      fields.availableFrames,
+      fields.unavailableFrames,
+      fields.reportPath,
+      fields.resultsPath,
+      fields.notes,
+      fields.assumptions,
+      fields.metadata,
+      fields.generatedAt,
+      now,
+      routeId
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO routeCertifications (
+        id, routeId, status, badge, detector, criteriaVersion, detectionRate, falseAlarmRate, missRate,
+        firstDetectionLatencyS, availableFrames, unavailableFrames, reportPath, resultsPath, notes,
+        assumptions, metadata, generatedAt, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      nanoid(),
+      routeId,
+      fields.status,
+      fields.badge,
+      fields.detector,
+      fields.criteriaVersion,
+      fields.detectionRate,
+      fields.falseAlarmRate,
+      fields.missRate,
+      fields.firstDetectionLatencyS,
+      fields.availableFrames,
+      fields.unavailableFrames,
+      fields.reportPath,
+      fields.resultsPath,
+      fields.notes,
+      fields.assumptions,
+      fields.metadata,
+      fields.generatedAt,
+      now,
+      now
+    );
+  }
+
+  return getRouteCertification(routeId);
+}
+
 ensureSchema();
 importLegacyJson();
 
@@ -730,6 +862,9 @@ module.exports = {
   getRoute,
   createRoute,
   getLeaderboard,
+  getRouteCertification,
+  getRouteCertifications,
+  upsertRouteCertification,
   getSetting,
   setSetting,
 };

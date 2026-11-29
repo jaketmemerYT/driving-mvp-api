@@ -30,6 +30,49 @@ const db = require('../db');
   const loaded = db.getSetting('smsNotifyNumbers');
   assert.strictEqual(loaded, settingValue, 'Saved setting should be readable');
 
+  const vehicle = db.createVehicle({
+    make: 'Test',
+    model: 'Car',
+    year: 2024,
+    userId: normal.id,
+  });
+  const route = db.createRoute({
+    trailId: 't1',
+    coords: [
+      { latitude: 45.41, longitude: -122.82, speed: 2.1 },
+      { latitude: 45.42, longitude: -122.83, speed: 2.4 },
+    ],
+    duration: 42,
+    avgSpeed: 2.25,
+    vehicleId: vehicle.id,
+    userId: normal.id,
+    groupId: 'g_all',
+    distance: 100,
+    minSpeed: 2.1,
+    maxSpeed: 2.4,
+  });
+
+  const cert = db.upsertRouteCertification(route.id, {
+    status: 'pass',
+    badge: 'RF Certified',
+    detector: 'tone-smooth',
+    criteriaVersion: 'trailsignal.cert.v1',
+    detectionRate: 0.9,
+    falseAlarmRate: 0.1,
+    missRate: 0.1,
+    availableFrames: 22,
+    unavailableFrames: 2,
+    assumptions: ['timing estimated'],
+    metadata: { source: 'test' },
+    generatedAt: new Date().toISOString(),
+  });
+  assert.strictEqual(cert.routeId, route.id, 'Certification should be linked to the route');
+  assert.strictEqual(cert.status, 'pass', 'Certification status should persist');
+
+  const byRouteIds = db.getRouteCertifications([route.id]);
+  assert.ok(byRouteIds[route.id], 'Batch certification lookup should include saved route');
+  assert.strictEqual(byRouteIds[route.id].badge, 'RF Certified', 'Batch lookup should include badge');
+
   console.log('All tests passed.');
   process.exit(0);
 })().catch((error) => {

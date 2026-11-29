@@ -52,16 +52,18 @@ powershell -NoProfile -Command ^
   "$t = Invoke-RestMethod 'http://127.0.0.1:4040/api/tunnels';" ^
   "$url = ($t.tunnels | Where-Object { $_.proto -eq 'https' } | Select-Object -First 1).public_url;" ^
   "if (-not $url) { throw 'No https tunnel found' }" ^
-  "$line = 'EXPO_PUBLIC_API_BASE=' + $url;" ^
-  "Set-Content -Encoding ASCII -Path '%APP_ROOT%\\.env.local' -Value $line"
+  "$file = Join-Path $env:APP_ROOT '.env.local';" ^
+  "$lines = @(if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file | Where-Object { $_ -notmatch '^\s*EXPO_PUBLIC_API_BASE\s*=' } });" ^
+  "$lines += 'EXPO_PUBLIC_API_BASE=' + $url;" ^
+  "Set-Content -Encoding UTF8 -LiteralPath $file -Value $lines"
 
 if errorlevel 1 (
   echo Failed to configure the app API URL. Please check your ngrok installation.
   exit /b 1
 )
 
-REM --- 5) Launch the Expo dev server in tunnel mode ---
+REM --- 5) Launch Expo using the legacy ngrok tunnel provider ---
 start "Driving-MVP App" /D "%APP_ROOT%" cmd /k ^
-  "echo Launching Expo (tunnel mode)... && npx expo start --tunnel --clear"
+  "echo Launching Expo (ngrok tunnel mode)... && npx expo start --tunnel ngrok --clear"
 
 exit /b
