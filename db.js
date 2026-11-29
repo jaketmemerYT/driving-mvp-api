@@ -32,7 +32,7 @@ function safeUser(row) {
 function ensureColumn(table, columnName, definition) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all();
   if (!columns.some(col => col.name === columnName)) {
-    db.prepare(`ALTER TABLE ${table} ADD COLUMN ${definition}`).run();
+    db.prepare(`ALTER TABLE ${table} ADD COLUMN ${columnName} ${definition}`).run();
   }
 }
 
