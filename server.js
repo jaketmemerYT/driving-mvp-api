@@ -136,6 +136,17 @@ function ensureRouteCanBeAnalyzed(routeId, user) {
   return { ok: true, route };
 }
 
+function buildAnalysisRequestMetadata(routeId, requestId, extras = {}) {
+  const existing = db.getRouteCertification(routeId);
+  return {
+    requestedAt: new Date().toISOString(),
+    requestId: requestId || null,
+    previousCertificationStatus: existing?.status || null,
+    previousBadge: existing?.badge || null,
+    ...extras,
+  };
+}
+
 async function executeRouteAnalysisJob(job) {
   const route = db.getRoute(job.routeId);
   if (!route) {
@@ -240,6 +251,8 @@ async function executeRouteAnalysisJob(job) {
     reportUrl,
     metadata: {
       ...(job.metadata || {}),
+      finalCertificationStatus: cert?.status || null,
+      finalBadge: cert?.badge || null,
       parseSummary: parsed || null,
       stderr: execResult.stderr || null,
     },
@@ -1078,10 +1091,7 @@ app.post('/api/routes/:rid/signal-certification-jobs', requireAuth, async (req, 
   const created = db.createRouteAnalysisJob({
     routeId: req.params.rid,
     requestedByUserId: req.user.id,
-    metadata: {
-      requestedAt: new Date().toISOString(),
-      requestId: req.requestId,
-    },
+    metadata: buildAnalysisRequestMetadata(req.params.rid, req.requestId),
   });
   if (TRAILSIGNAL_WORKER_ENABLED) {
     processRouteAnalysisQueue().catch((err) => {
@@ -1144,11 +1154,7 @@ app.post('/api/routes', requireAuth, (req, res) => {
     const createdJob = db.createRouteAnalysisJob({
       routeId: run.id,
       requestedByUserId: userId,
-      metadata: {
-        requestedAt: new Date().toISOString(),
-        autoQueued: true,
-        requestId: req.requestId,
-      },
+      metadata: buildAnalysisRequestMetadata(run.id, req.requestId, { autoQueued: true }),
     });
     processRouteAnalysisQueue().catch((err) => {
       console.error('Auto route analysis queue error:', err);
