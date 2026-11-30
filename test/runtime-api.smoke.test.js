@@ -212,16 +212,24 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
           coverageRate: 1,
         },
         observations: [
-          { index: 0, latitude: 45.411, longitude: -122.824, gpsAccuracyM: 6, signalScore: 0.81 },
-          { index: 1, latitude: 45.412, longitude: -122.825, gpsAccuracyM: 8, signalScore: 0.73 },
+          { index: 0, latitude: 45.411, longitude: -122.824, gpsAccuracyM: 6, signalScore: 0.81, networkType: 'cellular', linkLatencyMs: 48 },
+          { index: 1, latitude: 45.412, longitude: -122.825, gpsAccuracyM: 8, signalScore: 0.73, networkType: 'cellular', linkLatencyMs: 61 },
         ],
+        rfSummary: {
+          schema: 'trailsignal.rf-summary.v1',
+          sampleCount: 2,
+          link: { availability: 1, latencyP95Ms: 61 },
+          beacon: { meanRssiDbm: -78.2, source: 'modeled' },
+        },
       },
     });
     assert.strictEqual(signalCreate.response.status, 201, 'POST /api/routes/:id/signal-analysis should return 201');
+    assert.strictEqual(signalCreate.data.rfSummary?.link?.latencyP95Ms, 61, 'rfSummary should round-trip on create');
 
     const signalGet = await requestJson(baseUrl, `/api/routes/${routeId}/signal-analysis`);
     assert.strictEqual(signalGet.response.status, 200, 'GET /api/routes/:id/signal-analysis should return 200');
     assert.strictEqual(signalGet.data.status, 'pass', 'Signal analysis status should persist');
+    assert.strictEqual(signalGet.data.rfSummary?.beacon?.source, 'modeled', 'rfSummary should persist');
 
     const signalBatch = await requestJson(
       baseUrl,

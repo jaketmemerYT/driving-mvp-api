@@ -14,7 +14,7 @@ const { sendSms, isTwilioConfigured } = require('./smsAlerts');
 const app = express();
 app.set('trust proxy', true);
 app.use(cors());
-app.use(express.json({ limit: '3mb' }));
+app.use(express.json({ limit: '8mb' }));
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 const VEHICLE_DIR = path.join(UPLOAD_DIR, 'vehicles');
@@ -549,6 +549,22 @@ app.get('/api/trailheads/:tid', (req, res) => {
   res.json(trail);
 });
 
+const BEACON_KINDS = new Set(['virtual', 'planned-physical', 'physical']);
+
+// Normalizes optional per-waypoint beacon metadata; returns null when absent/invalid.
+function sanitizeBeaconPlan(beacon) {
+  if (!beacon || typeof beacon !== 'object') return null;
+  const kind = BEACON_KINDS.has(beacon.kind) ? beacon.kind : 'virtual';
+  const txPowerDbm = Number(beacon.txPowerDbm);
+  const frequencyMhz = Number(beacon.frequencyMhz);
+  return {
+    kind,
+    txPowerDbm: Number.isFinite(txPowerDbm) ? Math.max(-60, Math.min(40, txPowerDbm)) : 0,
+    frequencyMhz: Number.isFinite(frequencyMhz) && frequencyMhz > 0 ? frequencyMhz : 433.92,
+    deviceId: typeof beacon.deviceId === 'string' ? beacon.deviceId.slice(0, 64) : null,
+  };
+}
+
 app.post('/api/trailheads', (req, res) => {
   const { name, difficulty, coords, endCoords, waypoints, route, categoryIds, groupIds, seedRun } = req.body;
   if (!name?.trim()) return res.status(400).json({ error: 'Name required' });
@@ -574,6 +590,7 @@ app.post('/api/trailheads', (req, res) => {
       latitude: wp.latitude,
       longitude: wp.longitude,
       label: wp.label || null,
+      beacon: sanitizeBeaconPlan(wp.beacon),
     })),
     route: route.map(pt => ({
       latitude: pt.latitude,
@@ -1027,7 +1044,10 @@ app.post('/api/routes/:rid/signal-analysis', requireAuth, (req, res) => {
     return res.status(403).json({ error: 'Cannot write signal analysis for a route you do not own' });
   }
 
-  const { status, waypointSummary, observations } = req.body || {};
+  const { status, waypointSummary, observations, rfSummary } = req.body || {};
+  if (rfSummary != null && (typeof rfSummary !== 'object' || Array.isArray(rfSummary))) {
+    return res.status(400).json({ error: 'rfSummary must be an object when provided' });
+  }
   if (!SIGNAL_ANALYSIS_STATUSES.has(status)) {
     return res.status(400).json({ error: 'status must be one of pass, needs_review, fail' });
   }
@@ -1045,6 +1065,7 @@ app.post('/api/routes/:rid/signal-analysis', requireAuth, (req, res) => {
     status,
     waypointSummary,
     observations,
+    rfSummary: rfSummary || null,
   });
   console.info(
     '[route-signal-analysis]',

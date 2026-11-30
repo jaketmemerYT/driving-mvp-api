@@ -226,6 +226,7 @@ function ensureSchema() {
   ensureColumn('routes', 'name', 'TEXT');
   ensureColumn('routes', 'driftStatus', "TEXT NOT NULL DEFAULT 'pass'");
   ensureColumn('routes', 'maxDeviationM', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('routeSignalAnalyses', 'rfSummary', 'TEXT');
   seedDefaults();
 }
 
@@ -882,6 +883,7 @@ function getRouteSignalAnalysis(routeId) {
     ...row,
     waypointSummary: parse(row.waypointSummary, {}),
     observations: parse(row.observations, []),
+    rfSummary: parse(row.rfSummary, null),
   };
 }
 
@@ -895,6 +897,7 @@ function getRouteSignalAnalyses(routeIds = []) {
       ...row,
       waypointSummary: parse(row.waypointSummary, {}),
       observations: parse(row.observations, []),
+      rfSummary: parse(row.rfSummary, null),
     };
   });
   return out;
@@ -906,19 +909,20 @@ function upsertRouteSignalAnalysis(routeId, payload) {
   const status = payload.status || 'needs_review';
   const waypointSummary = serialize(payload.waypointSummary || {});
   const observations = serialize(Array.isArray(payload.observations) ? payload.observations : []);
+  const rfSummary = payload.rfSummary && typeof payload.rfSummary === 'object' ? serialize(payload.rfSummary) : null;
 
   if (existing) {
     db.prepare(
       `UPDATE routeSignalAnalyses
-       SET status = ?, waypointSummary = ?, observations = ?, updatedAt = ?
+       SET status = ?, waypointSummary = ?, observations = ?, rfSummary = ?, updatedAt = ?
        WHERE routeId = ?`
-    ).run(status, waypointSummary, observations, now, routeId);
+    ).run(status, waypointSummary, observations, rfSummary, now, routeId);
   } else {
     db.prepare(
       `INSERT INTO routeSignalAnalyses (
-        id, routeId, status, waypointSummary, observations, createdAt, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(nanoid(), routeId, status, waypointSummary, observations, now, now);
+        id, routeId, status, waypointSummary, observations, rfSummary, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(nanoid(), routeId, status, waypointSummary, observations, rfSummary, now, now);
   }
 
   return getRouteSignalAnalysis(routeId);
