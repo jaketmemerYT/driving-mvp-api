@@ -183,6 +183,24 @@ function ensureSchema() {
       FOREIGN KEY(routeId) REFERENCES routes(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS routeAnalysisJobs (
+      id TEXT PRIMARY KEY,
+      routeId TEXT NOT NULL,
+      requestedByUserId TEXT,
+      status TEXT NOT NULL,
+      errorMessage TEXT,
+      reportPath TEXT,
+      resultsPath TEXT,
+      reportUrl TEXT,
+      metadata TEXT,
+      createdAt INTEGER NOT NULL,
+      startedAt INTEGER,
+      completedAt INTEGER,
+      updatedAt INTEGER NOT NULL,
+      FOREIGN KEY(routeId) REFERENCES routes(id) ON DELETE CASCADE,
+      FOREIGN KEY(requestedByUserId) REFERENCES users(id) ON DELETE SET NULL
+    );
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -906,6 +924,136 @@ function upsertRouteSignalAnalysis(routeId, payload) {
   return getRouteSignalAnalysis(routeId);
 }
 
+function getRouteAnalysisJob(id) {
+  const row = db.prepare('SELECT * FROM routeAnalysisJobs WHERE id = ?').get(id);
+  if (!row) return null;
+  return {
+    ...row,
+    metadata: parse(row.metadata, {}),
+  };
+}
+
+function listRouteAnalysisJobs(routeId, limit = 20) {
+  return db
+    .prepare('SELECT * FROM routeAnalysisJobs WHERE routeId = ? ORDER BY createdAt DESC LIMIT ?')
+    .all(routeId, Number(limit) || 20)
+    .map((row) => ({
+      ...row,
+      metadata: parse(row.metadata, {}),
+    }));
+}
+
+function getLatestRouteAnalysisJob(routeId) {
+  const row = db
+    .prepare('SELECT * FROM routeAnalysisJobs WHERE routeId = ? ORDER BY createdAt DESC LIMIT 1')
+    .get(routeId);
+  if (!row) return null;
+  return {
+    ...row,
+    metadata: parse(row.metadata, {}),
+  };
+}
+
+function getActiveRouteAnalysisJob(routeId) {
+  const row = db
+    .prepare(
+      `SELECT * FROM routeAnalysisJobs
+       WHERE routeId = ? AND status IN ('queued', 'running')
+       ORDER BY createdAt DESC LIMIT 1`
+    )
+    .get(routeId);
+  if (!row) return null;
+  return {
+    ...row,
+    metadata: parse(row.metadata, {}),
+  };
+}
+
+function createRouteAnalysisJob({ routeId, requestedByUserId = null, metadata = {} }) {
+  const id = nanoid();
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO routeAnalysisJobs
+      (id, routeId, requestedByUserId, status, errorMessage, reportPath, resultsPath, reportUrl, metadata, createdAt, startedAt, completedAt, updatedAt)
+      VALUES (?, ?, ?, 'queued', NULL, NULL, NULL, NULL, ?, ?, NULL, NULL, ?)`
+  ).run(id, routeId, requestedByUserId, serialize(metadata || {}), now, now);
+  return getRouteAnalysisJob(id);
+}
+
+function getNextQueuedRouteAnalysisJob() {
+  const row = db
+    .prepare(
+      `SELECT * FROM routeAnalysisJobs
+       WHERE status = 'queued'
+       ORDER BY createdAt ASC
+       LIMIT 1`
+    )
+    .get();
+  if (!row) return null;
+  return {
+    ...row,
+    metadata: parse(row.metadata, {}),
+  };
+}
+
+function markRouteAnalysisJobRunning(id, metadata = null) {
+  const now = Date.now();
+  const existing = getRouteAnalysisJob(id);
+  if (!existing) return null;
+  const mergedMetadata = metadata == null ? existing.metadata : { ...(existing.metadata || {}), ...(metadata || {}) };
+  db.prepare(
+    `UPDATE routeAnalysisJobs
+     SET status = 'running', startedAt = ?, updatedAt = ?, metadata = ?
+     WHERE id = ?`
+  ).run(now, now, serialize(mergedMetadata), id);
+  return getRouteAnalysisJob(id);
+}
+
+function completeRouteAnalysisJob(id, payload = {}) {
+  const now = Date.now();
+  const existing = getRouteAnalysisJob(id);
+  if (!existing) return null;
+  const mergedMetadata = payload.metadata == null ? existing.metadata : { ...(existing.metadata || {}), ...(payload.metadata || {}) };
+  db.prepare(
+    `UPDATE routeAnalysisJobs
+     SET status = 'completed',
+         errorMessage = NULL,
+         reportPath = ?,
+         resultsPath = ?,
+         reportUrl = ?,
+         metadata = ?,
+         completedAt = ?,
+         updatedAt = ?
+     WHERE id = ?`
+  ).run(
+    payload.reportPath || null,
+    payload.resultsPath || null,
+    payload.reportUrl || null,
+    serialize(mergedMetadata),
+    now,
+    now,
+    id
+  );
+  return getRouteAnalysisJob(id);
+}
+
+function failRouteAnalysisJob(id, errorMessage, metadata = null) {
+  const now = Date.now();
+  const existing = getRouteAnalysisJob(id);
+  if (!existing) return null;
+  const mergedMetadata = metadata == null ? existing.metadata : { ...(existing.metadata || {}), ...(metadata || {}) };
+  db.prepare(
+    `UPDATE routeAnalysisJobs
+     SET status = 'failed',
+         errorMessage = ?,
+         metadata = ?,
+         completedAt = ?,
+         updatedAt = ?
+     WHERE id = ?`
+  ).run(errorMessage || 'Unknown analysis failure', serialize(mergedMetadata), now, now, id);
+  return getRouteAnalysisJob(id);
+}
+
 ensureSchema();
 importLegacyJson();
 
@@ -957,6 +1105,15 @@ module.exports = {
   getRouteSignalAnalysis,
   getRouteSignalAnalyses,
   upsertRouteSignalAnalysis,
+  getRouteAnalysisJob,
+  listRouteAnalysisJobs,
+  getLatestRouteAnalysisJob,
+  getActiveRouteAnalysisJob,
+  createRouteAnalysisJob,
+  getNextQueuedRouteAnalysisJob,
+  markRouteAnalysisJobRunning,
+  completeRouteAnalysisJob,
+  failRouteAnalysisJob,
   getSetting,
   setSetting,
 };

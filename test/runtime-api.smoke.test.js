@@ -7,6 +7,7 @@ const path = require('path');
 process.env.DB_FILE = ':memory:';
 process.env.SKIP_LEGACY_IMPORT = 'true';
 process.env.JWT_SECRET = 'runtime-api-test-secret';
+process.env.TRAILSIGNAL_WORKER_ENABLED = 'false';
 const uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'driving-mvp-api-runtime-'));
 process.env.UPLOAD_DIR = uploadDir;
 
@@ -228,6 +229,19 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
     );
     assert.strictEqual(signalBatch.response.status, 200, 'GET /api/routes/signal-analyses should return 200');
     assert.ok(signalBatch.data?.[routeId], 'Batch signal analyses should include saved analysis');
+    const queuedJob = await requestJson(baseUrl, `/api/routes/${routeId}/signal-certification-jobs`, {
+      method: 'POST',
+      token,
+      body: {},
+    });
+    assert.strictEqual(queuedJob.response.status, 202, 'POST /api/routes/:id/signal-certification-jobs should return 202');
+    assert.strictEqual(queuedJob.data.status, 'queued', 'Queued analysis job should be queued when worker disabled');
+
+    const latestJob = await requestJson(baseUrl, `/api/routes/${routeId}/signal-certification-job`, {
+      token,
+    });
+    assert.strictEqual(latestJob.response.status, 200, 'GET /api/routes/:id/signal-certification-job should return 200');
+    assert.strictEqual(latestJob.data.id, queuedJob.data.id, 'Latest analysis job should match queued job');
 
     const leaderboard = await requestJson(baseUrl, '/api/leaderboard/t1');
     assert.strictEqual(leaderboard.response.status, 200, 'GET /api/leaderboard/:tid should return 200');

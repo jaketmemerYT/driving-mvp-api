@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const haversine = require('haversine-distance');
@@ -32,6 +33,14 @@ const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
 const SMS_NOTIFY_SETTING_KEY = 'smsNotifyNumbers';
 const CERTIFICATION_STATUSES = new Set(['pass', 'needs_review', 'fail']);
 const SIGNAL_ANALYSIS_STATUSES = new Set(['pass', 'needs_review', 'fail']);
+const TRAILSIGNAL_DIR = process.env.TRAILSIGNAL_DIR || path.resolve(__dirname, '..', 'driving-signal');
+const TRAILSIGNAL_PYTHON = process.env.TRAILSIGNAL_PYTHON || 'python';
+const TRAILSIGNAL_WORKER_ENABLED = process.env.TRAILSIGNAL_WORKER_ENABLED !== 'false';
+const TRAILSIGNAL_AUTO_QUEUE = process.env.TRAILSIGNAL_AUTO_QUEUE === 'true';
+const TRAILSIGNAL_OUTPUT_ROOT = path.join(UPLOAD_DIR, 'reports', 'trailsignal');
+const TRAILSIGNAL_TIMEOUT_MS = Number(process.env.TRAILSIGNAL_TIMEOUT_MS || 120000);
+let signalWorkerActive = false;
+fs.mkdirSync(TRAILSIGNAL_OUTPUT_ROOT, { recursive: true });
 
 app.use((req, res, next) => {
   const requestId = req.headers['x-request-id'] || `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -84,6 +93,189 @@ function absUrl(req, p) {
   const clean = toPosix(p);
   const pathPart = clean.startsWith('/') ? clean : `/${clean}`;
   return `${proto}://${host}${pathPart}`;
+}
+function parseJsonTail(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {}
+  const idx = text.lastIndexOf('\n{');
+  if (idx !== -1) {
+    const tail = text.slice(idx + 1);
+    try {
+      return JSON.parse(tail);
+    } catch {}
+  }
+  const first = text.indexOf('{');
+  const last = text.lastIndexOf('}');
+  if (first !== -1 && last > first) {
+    try {
+      return JSON.parse(text.slice(first, last + 1));
+    } catch {}
+  }
+  return null;
+}
+
+function relativeUploadPath(absFilePath) {
+  const normalizedUpload = toPosix(path.resolve(UPLOAD_DIR));
+  const normalizedFile = toPosix(path.resolve(absFilePath || ''));
+  if (!normalizedFile.startsWith(normalizedUpload)) return null;
+  const rel = normalizedFile.slice(normalizedUpload.length).replace(/^\/+/, '');
+  return rel || null;
+}
+
+function ensureRouteCanBeAnalyzed(routeId, user) {
+  const route = db.getRoute(routeId);
+  if (!route) {
+    return { ok: false, status: 404, error: 'Route not found' };
+  }
+  if (user.id !== route.userId && user.role !== 'admin') {
+    return { ok: false, status: 403, error: 'Cannot analyze a route you do not own' };
+  }
+  return { ok: true, route };
+}
+
+async function executeRouteAnalysisJob(job) {
+  const route = db.getRoute(job.routeId);
+  if (!route) {
+    throw new Error('Route no longer exists');
+  }
+  const routeOwner = db.getUser(route.userId);
+  if (!routeOwner) {
+    throw new Error('Route owner not found');
+  }
+  const ownerToken = createToken(routeOwner);
+  const outputDir = path.join(TRAILSIGNAL_OUTPUT_ROOT, job.routeId, job.id);
+  fs.mkdirSync(outputDir, { recursive: true });
+
+  const args = [
+    '-m',
+    'trailsignal',
+    'certify-api-route',
+    '--api-base',
+    process.env.TRAILSIGNAL_API_BASE || `http://127.0.0.1:${process.env.PORT || 3000}`,
+    '--token',
+    ownerToken,
+    '--route-id',
+    job.routeId,
+    '--output-dir',
+    outputDir,
+  ];
+
+  const commandMeta = {
+    python: TRAILSIGNAL_PYTHON,
+    args,
+    cwd: TRAILSIGNAL_DIR,
+    outputDir,
+  };
+  db.markRouteAnalysisJobRunning(job.id, { ...job.metadata, command: commandMeta });
+
+  const execResult = await new Promise((resolve, reject) => {
+    const child = spawn(TRAILSIGNAL_PYTHON, args, {
+      cwd: TRAILSIGNAL_DIR,
+      windowsHide: true,
+      env: process.env,
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      reject(new Error(`TrailSignal job timed out after ${TRAILSIGNAL_TIMEOUT_MS}ms`));
+    }, TRAILSIGNAL_TIMEOUT_MS);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk || '');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk || '');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        const err = new Error(`TrailSignal exited with code ${code}`);
+        err.stdout = stdout;
+        err.stderr = stderr;
+        err.code = code;
+        reject(err);
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+
+  const parsed = parseJsonTail(execResult.stdout);
+  const reportAbs = path.join(outputDir, 'report.html');
+  const resultsAbs = path.join(outputDir, 'results.json');
+  if (!fs.existsSync(reportAbs) || !fs.existsSync(resultsAbs)) {
+    throw new Error('TrailSignal did not produce expected report artifacts');
+  }
+  const reportRel = relativeUploadPath(reportAbs);
+  const resultsRel = relativeUploadPath(resultsAbs);
+  const reportUrl = reportRel ? `/uploads/${reportRel}` : null;
+  const cert = db.getRouteCertification(job.routeId);
+  if (cert) {
+    db.upsertRouteCertification(job.routeId, {
+      ...cert,
+      assumptions: cert.assumptions,
+      metadata: {
+        ...(cert.metadata || {}),
+        reportUrl,
+        jobId: job.id,
+      },
+      reportPath: reportUrl || cert.reportPath || null,
+      resultsPath: resultsRel ? `/uploads/${resultsRel}` : cert.resultsPath || null,
+    });
+  }
+
+  const finalized = db.completeRouteAnalysisJob(job.id, {
+    reportPath: reportRel ? `/uploads/${reportRel}` : null,
+    resultsPath: resultsRel ? `/uploads/${resultsRel}` : null,
+    reportUrl,
+    metadata: {
+      ...(job.metadata || {}),
+      parseSummary: parsed || null,
+      stderr: execResult.stderr || null,
+    },
+  });
+  console.info(
+    '[route-analysis-job]',
+    JSON.stringify({
+      routeId: job.routeId,
+      jobId: job.id,
+      status: finalized?.status || 'completed',
+      reportUrl: finalized?.reportUrl || null,
+    })
+  );
+}
+
+async function processRouteAnalysisQueue() {
+  if (!TRAILSIGNAL_WORKER_ENABLED || signalWorkerActive) return;
+  signalWorkerActive = true;
+  try {
+    while (true) {
+      const next = db.getNextQueuedRouteAnalysisJob();
+      if (!next) break;
+      try {
+        await executeRouteAnalysisJob(next);
+      } catch (err) {
+        console.error('Route analysis job failed:', err);
+        db.failRouteAnalysisJob(next.id, err?.message || 'Unknown route analysis failure', {
+          ...(next.metadata || {}),
+          stderr: err?.stderr || null,
+          stdout: err?.stdout || null,
+        });
+      }
+    }
+  } finally {
+    signalWorkerActive = false;
+  }
 }
 
 const upload = multer({
@@ -855,6 +1047,50 @@ app.post('/api/routes/:rid/signal-analysis', requireAuth, (req, res) => {
   res.status(201).json(analysis);
 });
 
+app.get('/api/routes/:rid/signal-certification-job', requireAuth, (req, res) => {
+  const permission = ensureRouteCanBeAnalyzed(req.params.rid, req.user);
+  if (!permission.ok) return res.status(permission.status).json({ error: permission.error });
+  const latest = db.getLatestRouteAnalysisJob(req.params.rid);
+  if (!latest) return res.status(404).json({ error: 'No analysis job found for route' });
+  res.json(latest);
+});
+
+app.get('/api/routes/:rid/signal-certification-jobs', requireAuth, (req, res) => {
+  const permission = ensureRouteCanBeAnalyzed(req.params.rid, req.user);
+  if (!permission.ok) return res.status(permission.status).json({ error: permission.error });
+  const limit = Math.max(1, Math.min(50, Number(req.query.limit) || 10));
+  res.json(db.listRouteAnalysisJobs(req.params.rid, limit));
+});
+
+app.post('/api/routes/:rid/signal-certification-jobs', requireAuth, async (req, res) => {
+  const permission = ensureRouteCanBeAnalyzed(req.params.rid, req.user);
+  if (!permission.ok) return res.status(permission.status).json({ error: permission.error });
+
+  const active = db.getActiveRouteAnalysisJob(req.params.rid);
+  if (active) {
+    return res.status(202).json({
+      ...active,
+      accepted: false,
+      message: 'An analysis job is already queued or running for this route',
+    });
+  }
+
+  const created = db.createRouteAnalysisJob({
+    routeId: req.params.rid,
+    requestedByUserId: req.user.id,
+    metadata: {
+      requestedAt: new Date().toISOString(),
+      requestId: req.requestId,
+    },
+  });
+  if (TRAILSIGNAL_WORKER_ENABLED) {
+    processRouteAnalysisQueue().catch((err) => {
+      console.error('Route analysis queue error:', err);
+    });
+  }
+  res.status(202).json({ ...created, accepted: true });
+});
+
 app.post('/api/routes', requireAuth, (req, res) => {
   const { trailId, name, coords, duration, avgSpeed, vehicleId, groupId, userId, driftStatus, maxDeviationM } = req.body;
   if (!trailId || !Array.isArray(coords) || !coords.length || duration == null || !vehicleId || !userId) {
@@ -904,6 +1140,21 @@ app.post('/api/routes', requireAuth, (req, res) => {
     minSpeed,
     maxSpeed,
   });
+  if (TRAILSIGNAL_AUTO_QUEUE && TRAILSIGNAL_WORKER_ENABLED) {
+    const createdJob = db.createRouteAnalysisJob({
+      routeId: run.id,
+      requestedByUserId: userId,
+      metadata: {
+        requestedAt: new Date().toISOString(),
+        autoQueued: true,
+        requestId: req.requestId,
+      },
+    });
+    processRouteAnalysisQueue().catch((err) => {
+      console.error('Auto route analysis queue error:', err);
+      db.failRouteAnalysisJob(createdJob.id, err?.message || 'Auto analysis queue failure');
+    });
+  }
   res.status(201).json(run);
 });
 
@@ -941,7 +1192,14 @@ app.use((err, _req, res, _next) => {
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module) {
-  app.listen(PORT, () => console.log(`API listening on http://localhost:${PORT}`));
+  app.listen(PORT, () => {
+    console.log(`API listening on http://localhost:${PORT}`);
+    if (TRAILSIGNAL_WORKER_ENABLED) {
+      processRouteAnalysisQueue().catch((err) => {
+        console.error('Startup route analysis queue error:', err);
+      });
+    }
+  });
 }
 
 module.exports = app;

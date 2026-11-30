@@ -118,6 +118,23 @@ const db = require('../db');
   const signalBatch = db.getRouteSignalAnalyses([route.id]);
   assert.ok(signalBatch[route.id], 'Batch signal lookup should include saved route');
   assert.strictEqual(signalBatch[route.id].waypointSummary.totalWaypoints, 4, 'Signal summary should persist');
+  const queuedJob = db.createRouteAnalysisJob({
+    routeId: route.id,
+    requestedByUserId: normal.id,
+    metadata: { source: 'db-test' },
+  });
+  assert.strictEqual(queuedJob.status, 'queued', 'Route analysis job should start in queued status');
+  db.markRouteAnalysisJobRunning(queuedJob.id);
+  const runningJob = db.getRouteAnalysisJob(queuedJob.id);
+  assert.strictEqual(runningJob.status, 'running', 'Route analysis job should transition to running');
+  db.completeRouteAnalysisJob(queuedJob.id, {
+    reportPath: '/uploads/reports/trailsignal/r1/j1/report.html',
+    resultsPath: '/uploads/reports/trailsignal/r1/j1/results.json',
+    reportUrl: '/uploads/reports/trailsignal/r1/j1/report.html',
+  });
+  const completedJob = db.getRouteAnalysisJob(queuedJob.id);
+  assert.strictEqual(completedJob.status, 'completed', 'Route analysis job should transition to completed');
+  assert.ok(completedJob.reportUrl, 'Route analysis job should persist report URL');
 
   console.log('All tests passed.');
   process.exit(0);
