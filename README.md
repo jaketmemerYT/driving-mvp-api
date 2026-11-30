@@ -61,6 +61,18 @@ Status values are constrained to `pass`, `needs_review`, and `fail`. This keeps 
 
 The API now emits structured per-request logs with request id, status code, duration, and user id when available to improve operational tracing.
 
+## RF telemetry and checkpoints
+
+Per-run RF data lives in the relational table `routeRfSamples` (one row per GPS sample: `PRIMARY KEY (routeId, sampleIndex, source)`), with `source` = `simulated` or `measured` so the two never mix. Original `routes.coords` are never modified. Checkpoints live in `routeCheckpoints` (default 10 per run, evenly spaced by distance, last is `Finish`; `kind` is `auto` or `user`).
+
+- `GET /api/routes/:id/rf-telemetry[?source=simulated|measured][&effective=1]` (effective = measured wins, simulated fills gaps)
+- `POST /api/routes/:id/rf-telemetry/simulate` `{profile?: urban|rural|canyon, seed?}` (owner/admin) populates simulated values aligned to GPS samples
+- `POST /api/routes/:id/rf-telemetry` `{source, instrumentId, samples:[{sampleIndex|timestamp, cellularRssiDbm, snrDb, linkLatencyMs, ...}], replace?}` is the instrument ingest hook for real hardware (`instrumentId` required for `measured`); a later non-GPS cadence only needs a new alignment rule in `normalizeInstrumentSamples`
+- `GET /api/routes/:id/checkpoints` returns checkpoints with per-leg split time, speed and RF rollup (worst/avg RSSI, latency, beacon margin, sources)
+- `POST /api/routes/:id/checkpoints/generate` `{count?}` regenerates auto checkpoints (user ones kept); `POST /api/routes/:id/checkpoints` designates a custom one at a `sampleIndex`; `PATCH`/`DELETE /api/routes/:id/checkpoints/:cid`
+
+New runs are simulated automatically unless `RF_AUTO_SIMULATE=false`; on startup, legacy runs without RF data are backfilled with simulated samples and checkpoints.
+
 Routes also persist trail-drift outcomes (`driftStatus`, `maxDeviationM`) as a separate subsystem from RF waypoint analysis.
 Route coordinates may carry a per-fix `rf` block (link/network, latency, beacon distance and RSSI), so the JSON body limit is 8 MB. The signal-analysis POST accepts an optional `rfSummary` object (stored and returned as-is), and trail waypoints accept an optional `beacon` plan (`kind` `virtual`|`planned-physical`, `txPowerDbm`, `frequencyMhz`, `deviceId`). Beacon RSSI is modeled unless a receiver supplies measured values; see the driving-signal `docs/RF_TELEMETRY.md`.
 Route create payloads may include an optional `name` (used for client-facing run labels such as `Trail Name - Run #N`).

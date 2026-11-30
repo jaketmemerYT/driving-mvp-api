@@ -1122,6 +1122,125 @@ app.post('/api/routes/:rid/signal-certification-jobs', requireAuth, async (req, 
   res.status(202).json({ ...created, accepted: true });
 });
 
+const rfLib = require('./rfTelemetry');
+
+function loadOwnedRoute(req, res) {
+  const route = db.getRoute(req.params.rid);
+  if (!route) {
+    res.status(404).json({ error: 'Route not found' });
+    return null;
+  }
+  if (req.user.id !== route.userId && req.user.role !== 'admin') {
+    res.status(403).json({ error: 'Only the run owner can modify its RF telemetry or checkpoints' });
+    return null;
+  }
+  return route;
+}
+
+// Instrument API: GET returns samples (both sources, or ?source=simulated|measured; ?effective=1 prefers measured).
+app.get('/api/routes/:rid/rf-telemetry', (req, res) => {
+  if (!db.getRoute(req.params.rid)) return res.status(404).json({ error: 'Route not found' });
+  const { source, effective } = req.query;
+  if (source && !rfLib.SOURCES.includes(source)) return res.status(400).json({ error: 'source must be simulated or measured' });
+  let samples = db.getRouteRfSamples(req.params.rid, { source });
+  if (effective === '1' || effective === 'true') samples = rfLib.effectiveSamples(samples);
+  const counts = {};
+  samples.forEach((s) => { counts[s.source] = (counts[s.source] || 0) + 1; });
+  res.json({ routeId: req.params.rid, alignment: 'gps-sample', counts, samples });
+});
+
+// Ingest samples from a real instrument (source=measured) or a simulator. Aligned by sampleIndex or timestamp.
+app.post('/api/routes/:rid/rf-telemetry', requireAuth, (req, res) => {
+  const route = loadOwnedRoute(req, res);
+  if (!route) return;
+  const { source = 'measured', instrumentId, samples, replace } = req.body || {};
+  if (!rfLib.SOURCES.includes(source)) return res.status(400).json({ error: 'source must be simulated or measured' });
+  if (!Array.isArray(samples) || !samples.length || samples.length > 20000) {
+    return res.status(400).json({ error: 'samples must be a non-empty array (max 20000)' });
+  }
+  if (source === 'measured' && !instrumentId) return res.status(400).json({ error: 'instrumentId is required for measured data' });
+  const { samples: clean, errors } = rfLib.normalizeInstrumentSamples(samples, route.coords, source);
+  if (errors.length) return res.status(400).json({ error: 'Invalid samples', details: errors.slice(0, 10) });
+  const stored = db.replaceRouteRfSamples(route.id, source, clean, { instrumentId: instrumentId || null, replace: replace === true });
+  if (!db.getRouteCheckpoints(route.id).length) db.generateRouteCheckpoints(route.id);
+  res.status(201).json({ routeId: route.id, source, stored });
+});
+
+// Populate a run with simulated RF aligned to its GPS samples (profile: urban|rural|canyon; optional seed).
+app.post('/api/routes/:rid/rf-telemetry/simulate', requireAuth, (req, res) => {
+  const route = loadOwnedRoute(req, res);
+  if (!route) return;
+  const { profile, seed } = req.body || {};
+  if (profile != null && !rfLib.PROFILES[profile]) return res.status(400).json({ error: `profile must be one of ${Object.keys(rfLib.PROFILES).join(', ')}` });
+  const stored = db.simulateRouteRf(route.id, { profile, seed: seed == null ? undefined : Number(seed) });
+  if (!stored) return res.status(400).json({ error: 'Route has no GPS samples to align to' });
+  res.status(201).json({ routeId: route.id, source: 'simulated', profile: profile || 'rural', stored });
+});
+
+app.get('/api/routes/:rid/checkpoints', (req, res) => {
+  if (!db.getRoute(req.params.rid)) return res.status(404).json({ error: 'Route not found' });
+  const checkpoints = rfLib.rollupCheckpoints(db.getRouteCheckpoints(req.params.rid), db.getRouteRfSamples(req.params.rid));
+  res.json({ routeId: req.params.rid, defaultCount: rfLib.DEFAULT_CHECKPOINT_COUNT, checkpoints });
+});
+
+// Regenerate evenly spaced auto checkpoints (default 10); user-designated checkpoints are preserved.
+app.post('/api/routes/:rid/checkpoints/generate', requireAuth, (req, res) => {
+  const route = loadOwnedRoute(req, res);
+  if (!route) return;
+  const count = req.body?.count == null ? rfLib.DEFAULT_CHECKPOINT_COUNT : Number(req.body.count);
+  if (!Number.isInteger(count) || count < 1 || count > rfLib.MAX_CHECKPOINTS) {
+    return res.status(400).json({ error: `count must be an integer 1..${rfLib.MAX_CHECKPOINTS}` });
+  }
+  db.generateRouteCheckpoints(route.id, count);
+  res.status(201).json({ routeId: route.id, checkpoints: rfLib.rollupCheckpoints(db.getRouteCheckpoints(route.id), db.getRouteRfSamples(route.id)) });
+});
+
+// Designate a custom checkpoint at a recorded GPS sample.
+app.post('/api/routes/:rid/checkpoints', requireAuth, (req, res) => {
+  const route = loadOwnedRoute(req, res);
+  if (!route) return;
+  const { sampleIndex, label, note } = req.body || {};
+  const idx = Number(sampleIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= route.coords.length) {
+    return res.status(400).json({ error: `sampleIndex must be an integer 0..${route.coords.length - 1}` });
+  }
+  if (typeof label !== 'string' || !label.trim()) return res.status(400).json({ error: 'label required' });
+  let distanceM = 0;
+  for (let i = 1; i <= idx; i++) distanceM += haversine(route.coords[i - 1], route.coords[i]);
+  const t0 = route.coords[0]?.timestamp;
+  const ti = route.coords[idx]?.timestamp;
+  const elapsedS = Number.isFinite(Number(t0)) && Number.isFinite(Number(ti))
+    ? (ti - t0) / 1000
+    : route.coords.length > 1 ? route.duration * (idx / (route.coords.length - 1)) : 0;
+  const created = db.addRouteCheckpoint(route.id, {
+    kind: 'user', label: label.trim().slice(0, 60), note: typeof note === 'string' ? note.slice(0, 300) : null,
+    sampleIndex: idx, latitude: route.coords[idx].latitude, longitude: route.coords[idx].longitude,
+    distanceM: Math.round(distanceM), elapsedS: Math.round(elapsedS * 10) / 10,
+  });
+  res.status(201).json(created);
+});
+
+app.patch('/api/routes/:rid/checkpoints/:cid', requireAuth, (req, res) => {
+  const route = loadOwnedRoute(req, res);
+  if (!route) return;
+  const { label, note } = req.body || {};
+  if (label !== undefined && (typeof label !== 'string' || !label.trim())) return res.status(400).json({ error: 'label must be a non-empty string' });
+  if (note != null && typeof note !== 'string') return res.status(400).json({ error: 'note must be a string' });
+  const updated = db.updateRouteCheckpoint(route.id, req.params.cid, {
+    label: label === undefined ? undefined : label.trim().slice(0, 60),
+    note: note === undefined ? undefined : note === null ? null : note.slice(0, 300),
+  });
+  if (!updated) return res.status(404).json({ error: 'Checkpoint not found' });
+  res.json(updated);
+});
+
+app.delete('/api/routes/:rid/checkpoints/:cid', requireAuth, (req, res) => {
+  const route = loadOwnedRoute(req, res);
+  if (!route) return;
+  if (!db.deleteRouteCheckpoint(route.id, req.params.cid)) return res.status(404).json({ error: 'Checkpoint not found' });
+  res.status(204).end();
+});
+
 app.post('/api/routes', requireAuth, (req, res) => {
   const { trailId, name, coords, duration, avgSpeed, vehicleId, groupId, userId, driftStatus, maxDeviationM } = req.body;
   if (!trailId || !Array.isArray(coords) || !coords.length || duration == null || !vehicleId || !userId) {
@@ -1171,6 +1290,8 @@ app.post('/api/routes', requireAuth, (req, res) => {
     minSpeed,
     maxSpeed,
   });
+  db.generateRouteCheckpoints(run.id);
+  if (process.env.RF_AUTO_SIMULATE !== 'false') db.simulateRouteRf(run.id);
   if (TRAILSIGNAL_AUTO_QUEUE && TRAILSIGNAL_WORKER_ENABLED) {
     const createdJob = db.createRouteAnalysisJob({
       routeId: run.id,
@@ -1221,6 +1342,12 @@ const PORT = process.env.PORT || 3000;
 if (require.main === module) {
   app.listen(PORT, () => {
     console.log(`API listening on http://localhost:${PORT}`);
+    try {
+      const r = db.backfillRouteRf();
+      if (r.enriched || r.checkpointed) console.log(`RF backfill: ${r.enriched} runs enriched with simulated RF, ${r.checkpointed} checkpointed`);
+    } catch (err) {
+      console.error('RF backfill failed:', err);
+    }
     if (TRAILSIGNAL_WORKER_ENABLED) {
       processRouteAnalysisQueue().catch((err) => {
         console.error('Startup route analysis queue error:', err);

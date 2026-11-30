@@ -237,6 +237,38 @@ async function requestJson(baseUrl, path, { method = 'GET', token, body } = {}) 
     );
     assert.strictEqual(signalBatch.response.status, 200, 'GET /api/routes/signal-analyses should return 200');
     assert.ok(signalBatch.data?.[routeId], 'Batch signal analyses should include saved analysis');
+
+    // RF telemetry + checkpoints
+    const rfAuto = await requestJson(baseUrl, `/api/routes/${routeId}/rf-telemetry`);
+    assert.strictEqual(rfAuto.data.counts.simulated, 2, 'New runs get simulated RF aligned to GPS samples');
+    assert.ok(!rfAuto.data.counts.measured, 'No measured data until an instrument posts it');
+    const cps = await requestJson(baseUrl, `/api/routes/${routeId}/checkpoints`);
+    assert.strictEqual(cps.data.checkpoints.length, 10, 'Default is ten checkpoints');
+    assert.strictEqual(cps.data.checkpoints[9].label, 'Finish');
+    assert.ok(cps.data.checkpoints[0].rf.sources.includes('simulated'));
+
+    const noAuth = await requestJson(baseUrl, `/api/routes/${routeId}/rf-telemetry/simulate`, { method: 'POST', body: {} });
+    assert.strictEqual(noAuth.response.status, 401, 'Simulation requires auth');
+    const sim = await requestJson(baseUrl, `/api/routes/${routeId}/rf-telemetry/simulate`, { method: 'POST', token, body: { profile: 'canyon', seed: 7 } });
+    assert.strictEqual(sim.response.status, 201, 'Simulate endpoint returns 201');
+    const badMeasured = await requestJson(baseUrl, `/api/routes/${routeId}/rf-telemetry`, { method: 'POST', token, body: { source: 'measured', samples: [{ sampleIndex: 0 }] } });
+    assert.strictEqual(badMeasured.response.status, 400, 'Measured data requires instrumentId');
+    const measured = await requestJson(baseUrl, `/api/routes/${routeId}/rf-telemetry`, {
+      method: 'POST', token,
+      body: { source: 'measured', instrumentId: 'rtl-sdr-01', samples: [{ sampleIndex: 1, cellularRssiDbm: -71, linkLatencyMs: 40 }] },
+    });
+    assert.strictEqual(measured.response.status, 201, 'Measured ingest returns 201');
+    const eff = await requestJson(baseUrl, `/api/routes/${routeId}/rf-telemetry?effective=1`);
+    assert.strictEqual(eff.data.samples.find((s) => s.sampleIndex === 1).source, 'measured', 'Measured wins in effective view');
+    assert.strictEqual(eff.data.samples.find((s) => s.sampleIndex === 0).source, 'simulated', 'Simulated fills gaps');
+    const regen = await requestJson(baseUrl, `/api/routes/${routeId}/checkpoints/generate`, { method: 'POST', token, body: { count: 4 } });
+    assert.strictEqual(regen.data.checkpoints.length, 4, 'Checkpoint count is configurable');
+    const custom = await requestJson(baseUrl, `/api/routes/${routeId}/checkpoints`, { method: 'POST', token, body: { sampleIndex: 1, label: 'Creek crossing' } });
+    assert.strictEqual(custom.response.status, 201, 'User checkpoint can be designated');
+    const renamed = await requestJson(baseUrl, `/api/routes/${routeId}/checkpoints/${custom.data.id}`, { method: 'PATCH', token, body: { note: 'Great view' } });
+    assert.strictEqual(renamed.data.note, 'Great view');
+    const del = await requestJson(baseUrl, `/api/routes/${routeId}/checkpoints/${custom.data.id}`, { method: 'DELETE', token });
+    assert.strictEqual(del.response.status, 204);
     const queuedJob = await requestJson(baseUrl, `/api/routes/${routeId}/signal-certification-jobs`, {
       method: 'POST',
       token,

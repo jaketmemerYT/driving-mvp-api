@@ -201,6 +201,49 @@ function ensureSchema() {
       FOREIGN KEY(requestedByUserId) REFERENCES users(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS routeRfSamples (
+      routeId TEXT NOT NULL,
+      sampleIndex INTEGER NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('simulated','measured')),
+      instrumentId TEXT,
+      timestamp INTEGER,
+      elapsedS REAL,
+      latitude REAL,
+      longitude REAL,
+      gpsAccuracyM REAL,
+      networkType TEXT,
+      cellularGeneration TEXT,
+      isConnected INTEGER,
+      linkLatencyMs REAL,
+      cellularRssiDbm REAL,
+      snrDb REAL,
+      linkScore REAL,
+      beaconId TEXT,
+      beaconDistanceM REAL,
+      beaconRssiDbm REAL,
+      createdAt INTEGER NOT NULL,
+      PRIMARY KEY (routeId, sampleIndex, source),
+      FOREIGN KEY(routeId) REFERENCES routes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_routeRfSamples_route ON routeRfSamples(routeId, sampleIndex);
+
+    CREATE TABLE IF NOT EXISTS routeCheckpoints (
+      id TEXT PRIMARY KEY,
+      routeId TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'auto',
+      label TEXT NOT NULL,
+      note TEXT,
+      sampleIndex INTEGER NOT NULL,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      distanceM REAL NOT NULL DEFAULT 0,
+      elapsedS REAL NOT NULL DEFAULT 0,
+      createdAt INTEGER NOT NULL,
+      FOREIGN KEY(routeId) REFERENCES routes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_routeCheckpoints_route ON routeCheckpoints(routeId, seq);
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -762,6 +805,120 @@ function createRoute({
   return getRoute(id);
 }
 
+const rfLib = require('./rfTelemetry');
+
+function rfRowToSample(r) {
+  return { ...r, isConnected: r.isConnected === null ? null : !!r.isConnected };
+}
+
+function getRouteRfSamples(routeId, { source } = {}) {
+  const rows = source
+    ? db.prepare('SELECT * FROM routeRfSamples WHERE routeId = ? AND source = ? ORDER BY sampleIndex').all(routeId, source)
+    : db.prepare('SELECT * FROM routeRfSamples WHERE routeId = ? ORDER BY sampleIndex, source').all(routeId);
+  return rows.map(rfRowToSample);
+}
+
+function replaceRouteRfSamples(routeId, source, samples, { instrumentId = null, replace = true } = {}) {
+  const now = Date.now();
+  const del = db.prepare('DELETE FROM routeRfSamples WHERE routeId = ? AND source = ?');
+  const ins = db.prepare(
+    `INSERT OR REPLACE INTO routeRfSamples (routeId, sampleIndex, source, instrumentId, timestamp, elapsedS, latitude, longitude,
+       gpsAccuracyM, networkType, cellularGeneration, isConnected, linkLatencyMs, cellularRssiDbm, snrDb, linkScore,
+       beaconId, beaconDistanceM, beaconRssiDbm, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  db.transaction(() => {
+    if (replace) del.run(routeId, source);
+    for (const s of samples) {
+      ins.run(routeId, s.sampleIndex, source, instrumentId, s.timestamp ?? null, s.elapsedS ?? null, s.latitude ?? null, s.longitude ?? null,
+        s.gpsAccuracyM ?? null, s.networkType ?? null, s.cellularGeneration ?? null,
+        s.isConnected === null || s.isConnected === undefined ? null : s.isConnected ? 1 : 0,
+        s.linkLatencyMs ?? null, s.cellularRssiDbm ?? null, s.snrDb ?? null, s.linkScore ?? null,
+        s.beaconId ?? null, s.beaconDistanceM ?? null, s.beaconRssiDbm ?? null, now);
+    }
+  })();
+  return samples.length;
+}
+
+function getRouteCheckpoints(routeId) {
+  return db.prepare('SELECT * FROM routeCheckpoints WHERE routeId = ? ORDER BY sampleIndex, seq').all(routeId);
+}
+
+function getRouteCheckpoint(routeId, id) {
+  return db.prepare('SELECT * FROM routeCheckpoints WHERE routeId = ? AND id = ?').get(routeId, id) || null;
+}
+
+function addRouteCheckpoint(routeId, cp) {
+  const id = nanoid();
+  const seq = (db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM routeCheckpoints WHERE routeId = ?').get(routeId).m || 0) + 1;
+  db.prepare(
+    `INSERT INTO routeCheckpoints (id, routeId, seq, kind, label, note, sampleIndex, latitude, longitude, distanceM, elapsedS, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, routeId, cp.seq ?? seq, cp.kind || 'auto', cp.label, cp.note ?? null, cp.sampleIndex, cp.latitude, cp.longitude, cp.distanceM ?? 0, cp.elapsedS ?? 0, Date.now());
+  return getRouteCheckpoint(routeId, id);
+}
+
+function updateRouteCheckpoint(routeId, id, { label, note }) {
+  const cur = getRouteCheckpoint(routeId, id);
+  if (!cur) return null;
+  db.prepare('UPDATE routeCheckpoints SET label = ?, note = ? WHERE id = ?').run(label ?? cur.label, note === undefined ? cur.note : note, id);
+  return getRouteCheckpoint(routeId, id);
+}
+
+function deleteRouteCheckpoint(routeId, id) {
+  return db.prepare('DELETE FROM routeCheckpoints WHERE routeId = ? AND id = ?').run(routeId, id).changes > 0;
+}
+
+// Regenerates the evenly spaced auto checkpoints; user-designated checkpoints are kept.
+function generateRouteCheckpoints(routeId, count = rfLib.DEFAULT_CHECKPOINT_COUNT) {
+  const route = getRoute(routeId);
+  if (!route) return null;
+  const built = rfLib.buildCheckpoints({ coords: route.coords, duration: route.duration, count });
+  db.transaction(() => {
+    db.prepare("DELETE FROM routeCheckpoints WHERE routeId = ? AND kind = 'auto'").run(routeId);
+    built.forEach((cp) => addRouteCheckpoint(routeId, cp));
+  })();
+  return getRouteCheckpoints(routeId);
+}
+
+function trailBeacons(trailId) {
+  const trail = getTrailhead(trailId);
+  const wps = Array.isArray(trail?.waypoints) ? trail.waypoints : [];
+  return wps
+    .filter((w) => Number.isFinite(Number(w?.latitude)) && Number.isFinite(Number(w?.longitude)))
+    .map((w, i) => ({ id: w.id || `wp_${i + 1}`, latitude: Number(w.latitude), longitude: Number(w.longitude) }));
+}
+
+function simulateRouteRf(routeId, { profile, seed } = {}) {
+  const route = getRoute(routeId);
+  if (!route || !route.coords.length) return null;
+  const samples = rfLib.simulateSamples({ routeId, coords: route.coords, duration: route.duration, beacons: trailBeacons(route.trailId), profile, seed });
+  replaceRouteRfSamples(routeId, 'simulated', samples, { instrumentId: `sim:${profile || 'rural'}` });
+  if (!getRouteCheckpoints(routeId).length) generateRouteCheckpoints(routeId);
+  return samples.length;
+}
+
+// Enriches legacy runs that have no RF data. Original route coords are left untouched.
+function backfillRouteRf() {
+  const ids = db
+    .prepare(`SELECT r.id FROM routes r WHERE NOT EXISTS (SELECT 1 FROM routeRfSamples s WHERE s.routeId = r.id)`)
+    .all()
+    .map((r) => r.id);
+  let enriched = 0;
+  for (const id of ids) {
+    try {
+      if (simulateRouteRf(id)) enriched++;
+    } catch (err) {
+      console.error(`RF backfill skipped route ${id}:`, err.message);
+    }
+  }
+  const cpIds = db
+    .prepare(`SELECT r.id FROM routes r WHERE NOT EXISTS (SELECT 1 FROM routeCheckpoints c WHERE c.routeId = r.id)`)
+    .all();
+  for (const { id } of cpIds) generateRouteCheckpoints(id);
+  return { enriched, checkpointed: cpIds.length };
+}
+
 function getLeaderboard(trailId, limit = 5) {
   return db.prepare(
     `SELECT * FROM routes WHERE trailId = ? AND driftStatus = 'pass' ORDER BY duration ASC LIMIT ?`
@@ -1103,6 +1260,16 @@ module.exports = {
   getRoute,
   createRoute,
   getLeaderboard,
+  getRouteRfSamples,
+  replaceRouteRfSamples,
+  getRouteCheckpoints,
+  getRouteCheckpoint,
+  addRouteCheckpoint,
+  updateRouteCheckpoint,
+  deleteRouteCheckpoint,
+  generateRouteCheckpoints,
+  simulateRouteRf,
+  backfillRouteRf,
   getRouteCertification,
   getRouteCertifications,
   upsertRouteCertification,
